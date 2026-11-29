@@ -85,7 +85,20 @@ func run(log *slog.Logger) error {
 			return fmt.Errorf("tsnet up: %w", err)
 		}
 		log.Info("joined tailnet", slog.String("name", st.Self.DNSName), slog.Any("ips", st.TailscaleIPs))
-		dial = ts.Dial
+		// Prefer IPv4: every tailnet node and Service has one, and some
+		// Service hosts don't forward their IPv6 VIP. Fall back to
+		// dual-stack for anything without an IPv4 address.
+		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err4 := ts.Dial(ctx, "tcp4", addr)
+			if err4 == nil {
+				return c, nil
+			}
+			c, err := ts.Dial(ctx, network, addr)
+			if err != nil {
+				return nil, fmt.Errorf("tcp4: %w; %s: %w", err4, network, err)
+			}
+			return c, nil
+		}
 	}
 
 	h := &relay.Handler{
