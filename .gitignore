@@ -1,0 +1,9 @@
+# Local copies of deploy config; authoritative source is infra/fly/networkrelay2tailscale.
+fly.toml
+.env
+*.env
+*.pem
+*.key
+state/
+/networkrelay2tailscale
+Dockerfile.fly
