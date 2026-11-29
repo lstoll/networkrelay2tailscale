@@ -99,7 +99,7 @@ shared certificate cache (or DNS-01) is needed before running more than one.
    relay node's access.
 3. Create a single-use, pre-approved auth key tagged `tag:relay-bridge` and
    set it as `TS_AUTHKEY`. It's only used on first start; node state persists
-   on the volume. Consider disabling key expiry on the node.
+   on the volume. Tagged nodes have key expiry disabled by default.
 
 ## Operations
 
