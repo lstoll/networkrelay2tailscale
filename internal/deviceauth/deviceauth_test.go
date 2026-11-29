@@ -22,6 +22,10 @@ func TestVerify(t *testing.T) {
 	otherInter := otherRoot.Intermediate(t, "other intermediate")
 
 	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	// Matches the production device CA: self-signed P-384, leaves issued
+	// directly, device presents [leaf, CA].
+	caKey, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	deviceCA := testpki.NewRootWithKey(t, "lds.li Device CA", caKey)
 	denied := inter.Leaf(t, testpki.LeafOpts{})
 	deniedKey := hex.EncodeToString(denied.Leaf.AuthorityKeyId) + ":" + hex.EncodeToString(denied.Leaf.SerialNumber.Bytes())
 
@@ -36,6 +40,7 @@ func TestVerify(t *testing.T) {
 		{name: "valid, trust intermediate", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{}))},
 		{name: "valid, multi-CA bundle", trust: append(otherInter.PEM(), inter.PEM()...), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{}))},
 		{name: "valid, leaf signed directly by self-signed CA", trust: append(otherRoot.PEM(), root.PEM()...), chain: testpki.Chain(t, root.Leaf(t, testpki.LeafOpts{}))[:1]},
+		{name: "valid, production shape [leaf, self-signed P-384 CA]", trust: append(otherRoot.PEM(), deviceCA.PEM()...), chain: testpki.Chain(t, deviceCA.Leaf(t, testpki.LeafOpts{}))},
 		{name: "no cert", trust: inter.PEM(), wantErr: "no client certificate"},
 		{name: "wrong CA", trust: inter.PEM(), chain: testpki.Chain(t, otherInter.Leaf(t, testpki.LeafOpts{})), wantErr: "chain verification"},
 		{name: "sibling intermediate not trusted", trust: inter.PEM(), chain: testpki.Chain(t, root.Intermediate(t, "sibling").Leaf(t, testpki.LeafOpts{})), wantErr: "chain verification"},

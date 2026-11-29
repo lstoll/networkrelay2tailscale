@@ -40,9 +40,13 @@ func newKey(t testing.TB) *ecdsa.PrivateKey {
 	return k
 }
 
-// NewRoot creates a self-signed CA.
+// NewRoot creates a self-signed P-256 CA.
 func NewRoot(t testing.TB, cn string) *CA {
-	k := newKey(t)
+	return NewRootWithKey(t, cn, newKey(t))
+}
+
+// NewRootWithKey creates a self-signed CA with the given key.
+func NewRootWithKey(t testing.TB, cn string, k crypto.Signer) *CA {
 	tmpl := &x509.Certificate{
 		SerialNumber:          nextSerial(),
 		Subject:               pkix.Name{CommonName: cn},
