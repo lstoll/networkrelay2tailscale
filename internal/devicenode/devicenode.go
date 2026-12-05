@@ -65,12 +65,21 @@ type Manager struct {
 	Max int
 	// StartTimeout bounds node startup (default 2m).
 	StartTimeout time.Duration
-	Log          *slog.Logger
+	// RetryAfter is how long a failed start is remembered before the next
+	// attempt (default 30s), so a broken setup isn't retried per request.
+	RetryAfter time.Duration
+	Log        *slog.Logger
 
 	mu     sync.Mutex
 	nodes  map[string]*entry
+	failed map[string]failure
 	closed bool
 	wg     sync.WaitGroup
+}
+
+type failure struct {
+	err   error
+	until time.Time
 }
 
 type entry struct {
@@ -120,6 +129,12 @@ func (m *Manager) acquire(host string) (*entry, error) {
 	if m.nodes == nil {
 		m.nodes = map[string]*entry{}
 	}
+	if f, ok := m.failed[host]; ok {
+		if time.Now().Before(f.until) {
+			return nil, f.err
+		}
+		delete(m.failed, host)
+	}
 	if e := m.nodes[host]; e != nil {
 		e.refs++
 		if e.timer != nil {
@@ -158,8 +173,16 @@ func (m *Manager) start(e *entry) {
 	case err != nil:
 		m.log().Warn("device node start failed", slog.String("node", e.host), slog.Any("err", err))
 		if m.nodes[e.host] == e {
-			delete(m.nodes, e.host) // next dial retries
+			delete(m.nodes, e.host)
 		}
+		retry := m.RetryAfter
+		if retry == 0 {
+			retry = 30 * time.Second
+		}
+		if m.failed == nil {
+			m.failed = map[string]failure{}
+		}
+		m.failed[e.host] = failure{err: err, until: time.Now().Add(retry)}
 	case m.closed:
 		closeNow = true
 	default:

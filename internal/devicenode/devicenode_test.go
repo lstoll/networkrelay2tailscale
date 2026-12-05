@@ -194,6 +194,7 @@ func TestConcurrentFirstDialsStartOnce(t *testing.T) {
 func TestStartFailureRetries(t *testing.T) {
 	f := &fakeStarter{fail: errors.New("boom")}
 	m := newManager(f, time.Hour)
+	m.RetryAfter = 50 * time.Millisecond
 	defer func() { _ = m.Close() }()
 	if _, err := m.Dial(context.Background(), alice, "tcp", "x:1"); err == nil {
 		t.Fatal("expected error")
@@ -204,6 +205,17 @@ func TestStartFailureRetries(t *testing.T) {
 	f.mu.Lock()
 	f.fail = nil
 	f.mu.Unlock()
+	// Within RetryAfter the cached failure is returned without a new start.
+	if _, err := m.Dial(context.Background(), alice, "tcp", "x:1"); err == nil || f.starts.Load() != 1 {
+		t.Fatalf("err = %v, starts = %d; want cached failure", err, f.starts.Load())
+	}
+	// Other devices are unaffected.
+	if c, err := m.Dial(context.Background(), bob, "tcp", "x:1"); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = c.Close()
+	}
+	time.Sleep(60 * time.Millisecond)
 	c, err := m.Dial(context.Background(), alice, "tcp", "x:1")
 	if err != nil {
 		t.Fatal(err)
