@@ -51,10 +51,34 @@ client-cert check.
 
 - CONNECT targets must equal or be under one of `NR_ALLOWED_SUFFIXES`; IP
   literals are refused. This keeps the relay from being an open proxy.
-- Targets are dialled through an embedded `tsnet` node (persistent state, tagged
-  auth key). Finer-grained control is tailnet ACLs on that node's tag.
-- Tailnet services see the relay's node, not the device. Forwarding identity
-  (PROXY v2 TLVs, a lookup service, per-device nodes) is deferred.
+- Targets are dialled through embedded `tsnet` nodes. Finer-grained control is
+  tailnet ACLs on the nodes' tag.
+
+### Identity forwarding: one node per device
+
+Tunnels carry the device's own end-to-end TLS, so the relay can't add headers
+without intercepting it (a device-trusted CA, HTTP-only). PROXY v2 doesn't
+survive TLS-terminating proxies such as Tailscale Serve, and
+`X-Forwarded-For` only carries the node IP. So identity is carried by the
+tailnet itself: each device gets its own ephemeral node, and services use
+WhoIs.
+
+- Name `rd-<user>-<device-id lowercased>`: both halves of the stable key,
+  parseable by splitting on the last `-`. Display-only cert fields are never
+  used. Identities that don't fit a DNS label are refused rather than
+  mangled.
+- Lifecycle: started on first dial, shared by the device's tunnels, logged out
+  and closed after an idle period. Ephemeral, in-memory state: nothing to
+  persist. A cap bounds memory (each node is a full netstack).
+- Joining: Tailscale workload identity federation with the Fly machine's OIDC
+  token mints a single-use, ephemeral, tagged auth key per node. No Tailscale
+  secret is stored.
+- Trust is still "trust the relay" (it picks the names), but attribution is
+  per connection and native to the tailnet, not a spoofable header. Services
+  should only honour `rd-` names from callers holding a capability granted to
+  the device-node tag.
+- Fallback: a single shared persistent node (`TS_AUTHKEY`), where services see
+  only the relay.
 
 ## Deployment (Fly.io)
 
@@ -64,9 +88,10 @@ client-cert check.
   later; each machine needs its own volume, so it becomes its own tailnet node
   and requests its own server cert.
 - Server cert for the public relay hostname from Let's Encrypt via TLS-ALPN-01.
-- Secrets: `TS_AUTHKEY`, `NR_CLIENT_CA`, denylists.
+- Secrets: `NR_CLIENT_CA`, denylists (and `TS_AUTHKEY` in shared-node mode).
 - Real deployment config lives outside this (public) repository.
 
 ## Deferred
 
-HTTP/3, multi-region, identity forwarding, per-device target policy, metrics.
+HTTP/3, multi-region (per-device mode removes the tsnet state; the ACME cache
+remains), per-device target policy in the relay, metrics.

@@ -19,7 +19,9 @@ device ──TLS (device cert)──► relay (Fly.io) ──tsnet──► tail
   request, since connections are long-lived), checks the target is under an
   allowed DNS suffix, and dials it through an embedded `tsnet` node, so
   MagicDNS names resolve inside the tailnet.
-- Access control beyond that is tailnet ACLs on the relay node's tag.
+- Egress is either one ephemeral tailnet node **per device** (recommended:
+  tailnet services can tell devices apart via WhoIs) or one shared node.
+- Access control beyond that is tailnet ACLs on the relay nodes' tag.
 
 See [DESIGN.md](DESIGN.md) for the certificate contract and rationale.
 
@@ -46,8 +48,13 @@ All via environment variables.
 | `NR_CLIENT_CA` / `NR_CLIENT_CA_FILE` | yes | PEM bundle of trusted device CA certificates (may hold several, for rotation). |
 | `NR_HOSTNAME` | yes\* | Public relay hostname; a Let's Encrypt cert is obtained via TLS-ALPN-01. |
 | `NR_TLS_CERT`, `NR_TLS_KEY` | \* | Use a static server cert instead of ACME. |
-| `TS_AUTHKEY` | first start | Tailscale auth key (use a tagged key). Node state persists in `NR_STATE_DIR`. |
-| `NR_TS_HOSTNAME` | | Tailnet node name (default `tsbridge`). |
+| `NR_TS_CLIENT_ID` | | Enables per-device nodes: a Tailscale federated identity client ID (optionally with `?ephemeral=true&preauthorized=true`). Nodes join with this machine's Fly OIDC token. |
+| `NR_TS_AUDIENCE` | | OIDC audience to request (default `api.tailscale.com/<client ID>`). |
+| `NR_TS_DEVICE_TAGS` | | Tags for per-device nodes (default `tag:relay-device`). |
+| `NR_DEVICE_NODE_IDLE` | | How long a device node with no tunnels is kept (default `10m`). |
+| `NR_MAX_DEVICE_NODES` | | Cap on concurrent device nodes (default `32`). |
+| `TS_AUTHKEY` | shared node, first start | Tailscale auth key (use a tagged key) for the shared node. Node state persists in `NR_STATE_DIR`. Ignored in per-device mode. |
+| `NR_TS_HOSTNAME` | | Shared node name (default `tsbridge`). |
 | `NR_STATE_DIR` | | State directory for tsnet and the ACME cache (default `/data`). |
 | `NR_LISTEN` | | Listen address (default `:443`). |
 | `NR_DENY_DEVICES` | | Comma-separated device-ids to reject. |
@@ -88,6 +95,31 @@ validation arrives on the anycast IP and may reach a different machine, so a
 shared certificate cache (or DNS-01) is needed before running more than one.
 
 ## Tailscale setup
+
+### Per-device nodes (recommended)
+
+On a device's first CONNECT the relay starts an ephemeral `tsnet` node named
+`rd-<user>-<device-id lowercased>`, joined via Tailscale workload
+identity federation with the Fly machine's OIDC token (no Tailscale secret is stored). All of that
+device's tunnels use it; it is logged out after `NR_DEVICE_NODE_IDLE` with no
+tunnels. The first connection from a device waits a few seconds for the node
+to join.
+
+1. Add `"tag:relay-device": []` to `tagOwners` and grant it what devices may
+   reach.
+2. Create a federated identity with issuer `https://oidc.fly.io/<org>`, a
+   subject matching your app (Fly's `sub` is logged as `fly oidc token` on the
+   first node start), scope `auth_keys` and tag `tag:relay-device`.
+3. Set its client ID as `NR_TS_CLIENT_ID`.
+
+Tailnet services identify the device from WhoIs: parse
+`Node.Hostinfo.Hostname` (not the MagicDNS name, which can gain a `-1`
+suffix): strip `rd-` and split on the last `-` (device-ids contain no `-`).
+Only trust it from callers tagged `tag:relay-device`, e.g. by granting an app
+capability to that tag. Identities that don't fit a 63-character DNS label are
+refused.
+
+### Shared node
 
 1. Define a tag for the relay node in the tailnet policy, e.g.
    `"tagOwners": {"tag:relay-bridge": ["autogroup:admin"]}`.
@@ -149,5 +181,5 @@ same domain.
 
 ## Not supported (yet)
 
-HTTP/3 / CONNECT-UDP, forwarding device identity to tailnet services
-(they see the relay's node), per-device target policy.
+HTTP/3 / CONNECT-UDP, per-device target policy in the relay itself (use
+tailnet ACLs on the device nodes).

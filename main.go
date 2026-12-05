@@ -17,14 +17,19 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/acme/autocert"
+	_ "tailscale.com/feature/identityfederation"
+	"tailscale.com/ipn/store/mem"
 	"tailscale.com/tsnet"
 
 	"lds.li/networkrelay2tailscale/internal/deviceauth"
+	"lds.li/networkrelay2tailscale/internal/devicenode"
+	"lds.li/networkrelay2tailscale/internal/flyoidc"
 	"lds.li/networkrelay2tailscale/internal/relay"
 )
 
@@ -63,43 +68,11 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	// Egress: tailnet via tsnet, or direct dialing for local development.
-	var dial relay.DialFunc
-	if os.Getenv("NR_DIRECT_DIAL") == "1" {
-		log.Warn("NR_DIRECT_DIAL=1: dialing targets directly, not via the tailnet")
-		dial = (&net.Dialer{}).DialContext
-	} else {
-		ts := &tsnet.Server{
-			Hostname: env("NR_TS_HOSTNAME", "tsbridge"),
-			Dir:      filepath.Join(stateDir, "tsnet"),
-			// AuthKey is read from TS_AUTHKEY; only needed on first start.
-			Logf: func(format string, args ...any) {
-				log.Debug(fmt.Sprintf(format, args...), slog.String("component", "tsnet"))
-			},
-		}
-		defer func() { _ = ts.Close() }()
-		upCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		st, err := ts.Up(upCtx)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("tsnet up: %w", err)
-		}
-		log.Info("joined tailnet", slog.String("name", st.Self.DNSName), slog.Any("ips", st.TailscaleIPs))
-		// Prefer IPv4: every tailnet node and Service has one, and some
-		// Service hosts don't forward their IPv6 VIP. Fall back to
-		// dual-stack for anything without an IPv4 address.
-		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err4 := ts.Dial(ctx, "tcp4", addr)
-			if err4 == nil {
-				return c, nil
-			}
-			c, err := ts.Dial(ctx, network, addr)
-			if err != nil {
-				return nil, fmt.Errorf("tcp4: %w; %s: %w", err4, network, err)
-			}
-			return c, nil
-		}
+	dial, closeEgress, err := egress(ctx, log, stateDir)
+	if err != nil {
+		return err
 	}
+	defer closeEgress()
 
 	h := &relay.Handler{
 		Verifier:        verifier,
@@ -160,6 +133,156 @@ func run(log *slog.Logger) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return srv.Shutdown(sctx)
+}
+
+// egress returns how tunnels reach their targets:
+//   - NR_DIRECT_DIAL=1: dial directly (development).
+//   - NR_TS_CLIENT_ID set: one ephemeral tailnet node per device, joined via
+//     workload identity federation with this machine's Fly OIDC token.
+//   - otherwise: one shared, persistent tailnet node (TS_AUTHKEY).
+func egress(ctx context.Context, log *slog.Logger, stateDir string) (relay.DialFunc, func(), error) {
+	if os.Getenv("NR_DIRECT_DIAL") == "1" {
+		log.Warn("NR_DIRECT_DIAL=1: dialing targets directly, not via the tailnet")
+		d := &net.Dialer{}
+		return func(ctx context.Context, _ deviceauth.Identity, network, addr string) (net.Conn, error) {
+			return d.DialContext(ctx, network, addr)
+		}, func() {}, nil
+	}
+	tsLog := func(node string) func(string, ...any) {
+		return func(format string, args ...any) {
+			log.Debug(fmt.Sprintf(format, args...), slog.String("component", "tsnet"), slog.String("node", node))
+		}
+	}
+
+	if clientID := os.Getenv("NR_TS_CLIENT_ID"); clientID != "" {
+		return deviceEgress(log, clientID, tsLog)
+	}
+
+	ts := &tsnet.Server{
+		Hostname: env("NR_TS_HOSTNAME", "tsbridge"),
+		Dir:      filepath.Join(stateDir, "tsnet"),
+		// AuthKey is read from TS_AUTHKEY; only needed on first start.
+		Logf: tsLog("shared"),
+	}
+	upCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	st, err := ts.Up(upCtx)
+	cancel()
+	if err != nil {
+		_ = ts.Close()
+		return nil, nil, fmt.Errorf("tsnet up: %w", err)
+	}
+	log.Info("joined tailnet", slog.String("name", st.Self.DNSName), slog.Any("ips", st.TailscaleIPs))
+	return func(ctx context.Context, _ deviceauth.Identity, network, addr string) (net.Conn, error) {
+		return dialPreferV4(ctx, ts, network, addr)
+	}, func() { _ = ts.Close() }, nil
+}
+
+func deviceEgress(log *slog.Logger, clientID string, tsLog func(string) func(string, ...any)) (relay.DialFunc, func(), error) {
+	tags := list(env("NR_TS_DEVICE_TAGS", "tag:relay-device"))
+	bareID, _, _ := strings.Cut(clientID, "?")
+	audience := env("NR_TS_AUDIENCE", "api.tailscale.com/"+bareID)
+	idle, err := time.ParseDuration(env("NR_DEVICE_NODE_IDLE", "10m"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("NR_DEVICE_NODE_IDLE: %w", err)
+	}
+	maxNodes := 32
+	if v := os.Getenv("NR_MAX_DEVICE_NODES"); v != "" {
+		if _, err := fmt.Sscan(v, &maxNodes); err != nil {
+			return nil, nil, fmt.Errorf("NR_MAX_DEVICE_NODES: %w", err)
+		}
+	}
+	// tsnet prefers TS_AUTHKEY over federation; a leftover shared-node key
+	// would be (re)used for every device node.
+	for _, k := range []string{"TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET"} {
+		if os.Getenv(k) != "" {
+			log.Warn("ignoring "+k+" in per-device mode; unset it", slog.String("var", k))
+			_ = os.Unsetenv(k)
+		}
+	}
+
+	fly := &flyoidc.Client{}
+	var loggedClaims sync.Once
+	m := &devicenode.Manager{
+		Idle: idle,
+		Max:  maxNodes,
+		Log:  log,
+		Start: func(ctx context.Context, hostname string) (devicenode.Node, error) {
+			tok, err := fly.Token(ctx, audience)
+			if err != nil {
+				return nil, err
+			}
+			loggedClaims.Do(func() {
+				iss, sub, aud := flyoidc.Claims(tok)
+				log.Info("fly oidc token", slog.String("iss", iss), slog.String("sub", sub), slog.Any("aud", aud))
+			})
+			dir, err := os.MkdirTemp("", "tsnet-"+hostname+"-")
+			if err != nil {
+				return nil, err
+			}
+			store, err := mem.New(nil, "")
+			if err != nil {
+				return nil, err
+			}
+			s := &tsnet.Server{
+				Hostname:      hostname,
+				Dir:           dir,
+				Store:         store,
+				Ephemeral:     true,
+				ClientID:      clientID,
+				IDToken:       tok,
+				AdvertiseTags: tags,
+				Logf:          tsLog(hostname),
+			}
+			n := &tsNode{s: s, dir: dir}
+			if _, err := s.Up(ctx); err != nil {
+				_ = n.Close()
+				return nil, fmt.Errorf("tsnet up %s: %w", hostname, err)
+			}
+			return n, nil
+		},
+	}
+	log.Info("per-device tailnet nodes", slog.Any("tags", tags), slog.Duration("idle", idle), slog.Int("max", maxNodes))
+	return m.Dial, func() { _ = m.Close() }, nil
+}
+
+// tsNode is a per-device ephemeral tsnet node.
+type tsNode struct {
+	s   *tsnet.Server
+	dir string
+}
+
+func (n *tsNode) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	return dialPreferV4(ctx, n.s, network, addr)
+}
+
+// Close logs the node out first: ephemeral nodes are only removed from the
+// tailnet some time after going offline, and a lingering node makes the next
+// one for the same device get a suffixed MagicDNS name.
+func (n *tsNode) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var err error
+	if lc, lerr := n.s.LocalClient(); lerr == nil {
+		err = lc.Logout(ctx)
+	}
+	_ = n.s.Close()
+	_ = os.RemoveAll(n.dir)
+	return err
+}
+
+// dialPreferV4 prefers IPv4: every tailnet node and Service has one, and some
+// Service hosts don't forward their IPv6 VIP. It falls back to dual-stack for
+// anything without an IPv4 address.
+func dialPreferV4(ctx context.Context, ts *tsnet.Server, network, addr string) (net.Conn, error) {
+	c, err4 := ts.Dial(ctx, "tcp4", addr)
+	if err4 == nil {
+		return c, nil
+	}
+	c, err := ts.Dial(ctx, network, addr)
+	if err != nil {
+		return nil, fmt.Errorf("tcp4: %w; %s: %w", err4, network, err)
+	}
+	return c, nil
 }
 
 func clientCA() ([]byte, error) {

@@ -19,8 +19,9 @@ import (
 	"lds.li/networkrelay2tailscale/internal/deviceauth"
 )
 
-// DialFunc dials a target address ("host:port").
-type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+// DialFunc dials a target address ("host:port") on behalf of a verified
+// device.
+type DialFunc func(ctx context.Context, id deviceauth.Identity, network, addr string) (net.Conn, error)
 
 // Handler serves relay requests.
 type Handler struct {
@@ -76,7 +77,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		timeout = 10 * time.Second
 	}
 	dctx, cancel := context.WithTimeout(r.Context(), timeout)
-	conn, err := h.Dial(dctx, "tcp", target)
+	conn, err := h.Dial(dctx, *id, "tcp", target)
 	cancel()
 	if err != nil {
 		log.Warn("dial failed", slog.Any("err", err))

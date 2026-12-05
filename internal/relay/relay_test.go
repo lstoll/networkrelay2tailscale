@@ -43,6 +43,7 @@ type env struct {
 	inter *testpki.CA
 	pool  *x509.CertPool
 	dials []string
+	ids   []deviceauth.Identity
 }
 
 func setup(t *testing.T) *env {
@@ -58,8 +59,9 @@ func setup(t *testing.T) *env {
 		Verifier:        v,
 		AllowedSuffixes: []string{"tailnet.test"},
 		Log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		Dial: func(ctx context.Context, id deviceauth.Identity, network, addr string) (net.Conn, error) {
 			e.dials = append(e.dials, addr)
+			e.ids = append(e.ids, id)
 			if addr != "echo.tailnet.test:7" {
 				return nil, &net.OpError{Op: "dial", Err: io.EOF}
 			}
@@ -120,6 +122,9 @@ func TestTunnel(t *testing.T) {
 	}
 	if len(e.dials) != 1 || e.dials[0] != "echo.tailnet.test:7" {
 		t.Fatalf("dials = %v (want normalised host)", e.dials)
+	}
+	if id := e.ids[0]; id.User != "alice" || id.DeviceID != "C02XYZ" {
+		t.Fatalf("dial identity = %+v", id)
 	}
 }
 
