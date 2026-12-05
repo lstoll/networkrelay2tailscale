@@ -115,8 +115,8 @@ to join.
 Tailnet services identify the device from WhoIs: parse
 `Node.Hostinfo.Hostname` (not the MagicDNS name, which can gain a `-1`
 suffix): strip `rd-` and split on the last `-` (device-ids contain no `-`).
-Only trust it from callers tagged `tag:relay-device`, e.g. by granting an app
-capability to that tag. Identities that don't fit a 63-character DNS label are
+Only trust it from nodes tagged `tag:relay-device`, and let only the relay's
+federated identity mint that tag. Identities that don't fit a 63-character DNS label are
 refused.
 
 ### Shared node

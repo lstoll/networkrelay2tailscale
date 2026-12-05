@@ -75,8 +75,10 @@ WhoIs.
   secret is stored.
 - Trust is still "trust the relay" (it picks the names), but attribution is
   per connection and native to the tailnet, not a spoofable header. Services
-  should only honour `rd-` names from callers holding a capability granted to
-  the device-node tag.
+  should only honour `rd-` names from nodes carrying the device-node tag, and
+  only the relay's federated identity should be able to mint it. (App
+  capabilities granted to a `svc:` destination don't appear in WhoIs, so they
+  can't serve as the check there.)
 - Fallback: a single shared persistent node (`TS_AUTHKEY`), where services see
   only the relay.
 
