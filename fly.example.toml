@@ -9,6 +9,8 @@
 
 app = "<app>"
 primary_region = "<region>"
+# Time to drain tunnels and log out per-device tailnet nodes on shutdown.
+kill_timeout = 30
 
 [build]
   image = "ghcr.io/lstoll/networkrelay2tailscale:main"

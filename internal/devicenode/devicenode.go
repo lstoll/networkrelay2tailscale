@@ -233,7 +233,9 @@ func (m *Manager) armLocked(e *entry) {
 func (m *Manager) closeNode(e *entry) {
 	if err := e.node.Close(); err != nil {
 		m.log().Warn("device node close failed", slog.String("node", e.host), slog.Any("err", err))
+		return
 	}
+	m.log().Info("device node closed", slog.String("node", e.host))
 }
 
 // Close shuts down all nodes. Open tunnels through them are cut.
