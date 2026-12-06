@@ -2,6 +2,7 @@ package deviceauth_test
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
@@ -22,6 +23,8 @@ func TestVerify(t *testing.T) {
 	otherInter := otherRoot.Intermediate(t, "other intermediate")
 
 	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	p521, _ := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	_, ed, _ := ed25519.GenerateKey(rand.Reader)
 	// Matches the production device CA: self-signed P-384, leaves issued
 	// directly, device presents [leaf, CA].
 	caKey, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
@@ -40,7 +43,9 @@ func TestVerify(t *testing.T) {
 		{name: "valid, trust intermediate", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{}))},
 		{name: "valid, multi-CA bundle", trust: append(otherInter.PEM(), inter.PEM()...), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{}))},
 		{name: "valid, leaf signed directly by self-signed CA", trust: append(otherRoot.PEM(), root.PEM()...), chain: testpki.Chain(t, root.Leaf(t, testpki.LeafOpts{}))[:1]},
-		{name: "valid, production shape [leaf, self-signed P-384 CA]", trust: append(otherRoot.PEM(), deviceCA.PEM()...), chain: testpki.Chain(t, deviceCA.Leaf(t, testpki.LeafOpts{}))},
+		{name: "valid, P-256 leaf under self-signed P-384 CA (pre-switch enrollments)", trust: append(otherRoot.PEM(), deviceCA.PEM()...), chain: testpki.Chain(t, deviceCA.Leaf(t, testpki.LeafOpts{}))},
+		{name: "valid, production shape [P-384 leaf, self-signed P-384 CA]", trust: append(otherRoot.PEM(), deviceCA.PEM()...), chain: testpki.Chain(t, deviceCA.Leaf(t, testpki.LeafOpts{Key: p384}))},
+		{name: "valid, P-384 leaf under intermediate", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{Key: p384}))},
 		{name: "no cert", trust: inter.PEM(), wantErr: "no client certificate"},
 		{name: "wrong CA", trust: inter.PEM(), chain: testpki.Chain(t, otherInter.Leaf(t, testpki.LeafOpts{})), wantErr: "chain verification"},
 		{name: "sibling intermediate not trusted", trust: inter.PEM(), chain: testpki.Chain(t, root.Intermediate(t, "sibling").Leaf(t, testpki.LeafOpts{})), wantErr: "chain verification"},
@@ -48,7 +53,8 @@ func TestVerify(t *testing.T) {
 		{name: "not yet valid", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{NotBefore: time.Now().Add(time.Hour), NotAfter: time.Now().Add(2 * time.Hour)})), wantErr: "not yet valid"},
 		{name: "serverAuth EKU", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{EKU: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})), wantErr: "chain verification"},
 		{name: "no digitalSignature", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{KeyUsage: x509.KeyUsageKeyEncipherment})), wantErr: "digitalSignature"},
-		{name: "P-384 key", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{Key: p384})), wantErr: "P-256"},
+		{name: "P-521 key", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{Key: p521})), wantErr: "P-256 or P-384"},
+		{name: "Ed25519 key", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{Key: ed})), wantErr: "P-256 or P-384"},
 		{name: "no URI SAN", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{URIs: []string{}})), wantErr: "no device URI SAN"},
 		{name: "unrelated URI SAN ignored", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{URIs: []string{"https://example.com", "urn:lds.li:device:v1:alice:C02XYZ"}}))},
 		{name: "two URI SANs", trust: inter.PEM(), chain: testpki.Chain(t, inter.Leaf(t, testpki.LeafOpts{URIs: []string{"urn:lds.li:device:v1:alice:A", "urn:lds.li:device:v1:alice:B"}})), wantErr: "want exactly 1"},

@@ -32,7 +32,7 @@ Certificates are issued by a separate enrollment/ACME service (Apple
 
 - a chain to a certificate in the configured CA bundle (trust a device-only CA,
   not a general-purpose root);
-- EKU `clientAuth`, KeyUsage `digitalSignature`, ECDSA P-256 key;
+- EKU `clientAuth`, KeyUsage `digitalSignature`, ECDSA P-256 or P-384 key;
 - current validity: expired and not-yet-valid certs are rejected (Apple devices
   don't renew on their own, and keep presenting expired certs);
 - exactly one URI SAN `urn:lds.li:device:v1:<user>:<device-id>`, where

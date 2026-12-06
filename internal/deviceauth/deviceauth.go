@@ -4,7 +4,7 @@
 // Certificate contract (shared with the enrollment/CA service):
 //
 //   - chains to one of the configured trust anchors (a device-only CA bundle)
-//   - EKU clientAuth, KeyUsage digitalSignature, ECDSA P-256 key
+//   - EKU clientAuth, KeyUsage digitalSignature, ECDSA P-256 or P-384 key
 //   - currently within its validity window (devices never renew on their own
 //     and keep presenting expired certificates)
 //   - exactly one URI SAN of the form
@@ -140,8 +140,10 @@ func (v *Verifier) Verify(chain []*x509.Certificate) (*Identity, error) {
 		return nil, fail("missing digitalSignature key usage")
 	}
 	pk, ok := leaf.PublicKey.(*ecdsa.PublicKey)
-	if !ok || pk.Curve != elliptic.P256() {
-		return nil, fail("key is not ECDSA P-256")
+	// P-384 is current issuance; P-256 remains for devices enrolled before
+	// the switch until their certs expire.
+	if !ok || (pk.Curve != elliptic.P256() && pk.Curve != elliptic.P384()) {
+		return nil, fail("key is not ECDSA P-256 or P-384")
 	}
 	if idErr != nil {
 		return nil, fail("identity: %v", idErr)

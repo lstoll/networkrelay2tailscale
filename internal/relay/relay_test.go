@@ -3,6 +3,9 @@ package relay_test
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
@@ -125,6 +128,32 @@ func TestTunnel(t *testing.T) {
 	}
 	if id := e.ids[0]; id.User != "alice" || id.DeviceID != "C02XYZ" {
 		t.Fatalf("dial identity = %+v", id)
+	}
+}
+
+// Current device certs carry Secure Enclave P-384 keys: the TLS handshake
+// (CertificateVerify with ecdsa_secp384r1_sha384) must succeed, not just
+// chain verification.
+func TestTunnelP384Leaf(t *testing.T) {
+	e := setup(t)
+	k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, pw, err := connect(t, e.client(e.inter.Leaf(t, testpki.LeafOpts{Key: k})), e, "echo.tailnet.test:7")
+	defer func() { _ = pw.Close() }()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if _, err := pw.Write([]byte("hi\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil || got != "hi\n" {
+		t.Fatalf("echo = %q, %v", got, err)
 	}
 }
 
