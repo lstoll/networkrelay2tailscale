@@ -81,14 +81,7 @@ func run(log *slog.Logger) error {
 		Log:             log,
 	}
 
-	tlsCfg := &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		// Request, then verify ourselves: lets ACME TLS-ALPN-01 validation
-		// connections through and gives us useful rejection logs.
-		ClientAuth:       tls.RequestClientCert,
-		VerifyConnection: h.VerifyConnection,
-		NextProtos:       []string{"h2", "http/1.1"},
-	}
+	tlsCfg := h.TLSConfig()
 	if certFile, keyFile := os.Getenv("NR_TLS_CERT"), os.Getenv("NR_TLS_KEY"); certFile != "" {
 		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err != nil {

@@ -13,7 +13,7 @@ device ──TLS (device cert)──► relay (Fly.io) ──tsnet──► tail
 
 ## How it works
 
-- Devices keep one TLS connection to the relay, presenting their device
+- Devices keep one TLS 1.3 connection to the relay, presenting their device
   certificate, and send an HTTP/2 `CONNECT host:port` per destination.
 - The relay verifies the certificate (on the handshake and again on every
   request, since connections are long-lived), checks the target is under an

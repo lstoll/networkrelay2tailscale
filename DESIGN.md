@@ -12,6 +12,9 @@ consumes only its CA bundle and the certificate identity contract below.
 Observed on macOS / iOS 27 with a declarative
 `com.apple.configuration.network.relay`:
 
+- TLS 1.3 only: in TLS 1.2 the client certificate (and so the device
+  identity) crosses the network in the clear. Default curve preferences, so
+  the post-quantum X25519MLKEM768 hybrid is negotiated where supported.
 - One long-lived TLS connection per device, device cert as the client cert,
   ALPN `h2`, classic HTTP/2 `CONNECT host:port` per destination. The hostname
   is sent, not an IP, so the relay resolves names (here via MagicDNS).

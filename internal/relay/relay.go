@@ -163,6 +163,23 @@ func logReject(log *slog.Logger, msg string, err error, attrs ...any) {
 	log.Warn(msg, attrs...)
 }
 
+// TLSConfig returns the relay's server TLS config, without certificates.
+//
+// TLS 1.3 only: in TLS 1.2 the client certificate is sent in the clear,
+// exposing the device identity (user, serial, device name) to observers.
+// Curve preferences are left at Go's defaults, which include the
+// post-quantum X25519MLKEM768 hybrid.
+func (h *Handler) TLSConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		// Request, then verify ourselves: lets ACME TLS-ALPN-01 validation
+		// connections through and gives us useful rejection logs.
+		ClientAuth:       tls.RequestClientCert,
+		VerifyConnection: h.VerifyConnection,
+		NextProtos:       []string{"h2", "http/1.1"},
+	}
+}
+
 // VerifyConnection returns a tls.Config.VerifyConnection-compatible check that
 // rejects handshakes without a valid device cert (except ACME TLS-ALPN-01
 // validation connections). The per-request check in ServeHTTP still applies.

@@ -73,7 +73,7 @@ func setup(t *testing.T) *env {
 	}
 	srv := httptest.NewUnstartedServer(h)
 	srv.EnableHTTP2 = true
-	srv.TLS = &tls.Config{ClientAuth: tls.RequestClientCert, VerifyConnection: h.VerifyConnection}
+	srv.TLS = h.TLSConfig()
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	e.addr = srv.Listener.Addr().String()
@@ -195,6 +195,27 @@ func TestRejections(t *testing.T) {
 	}
 }
 
+// TLS 1.2 would send the device cert (and so its identity) in the clear.
+func TestTLS12Refused(t *testing.T) {
+	e := setup(t)
+	cert := e.inter.Leaf(t, testpki.LeafOpts{})
+	_, err := tls.Dial("tcp", e.addr, &tls.Config{
+		RootCAs: e.pool, Certificates: []tls.Certificate{cert},
+		MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
+	})
+	if err == nil {
+		t.Fatal("TLS 1.2 handshake succeeded")
+	}
+	c, err := tls.Dial("tcp", e.addr, &tls.Config{RootCAs: e.pool, Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if v := c.ConnectionState().Version; v != tls.VersionTLS13 {
+		t.Fatalf("negotiated %x, want TLS 1.3", v)
+	}
+}
+
 func TestPvD(t *testing.T) {
 	e := setup(t)
 	cl := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
@@ -220,11 +241,8 @@ func TestACMEALPNHandshakeAllowed(t *testing.T) {
 	}
 	h := &relay.Handler{Verifier: v, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	srv := httptest.NewUnstartedServer(h)
-	srv.TLS = &tls.Config{
-		ClientAuth:       tls.RequestClientCert,
-		VerifyConnection: h.VerifyConnection,
-		NextProtos:       []string{"h2", "http/1.1", "acme-tls/1"},
-	}
+	srv.TLS = h.TLSConfig()
+	srv.TLS.NextProtos = append(srv.TLS.NextProtos, "acme-tls/1")
 	srv.StartTLS()
 	defer srv.Close()
 
