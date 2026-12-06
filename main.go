@@ -7,7 +7,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,8 +20,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/crypto/acme"
-	"golang.org/x/crypto/acme/autocert"
 	_ "tailscale.com/feature/identityfederation"
 	"tailscale.com/ipn/store/mem"
 	"tailscale.com/tsnet"
@@ -35,6 +32,13 @@ import (
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel()}))
+	if len(os.Args) > 1 && os.Args[1] == "acme-staging-test" {
+		if err := acmeStagingTest(log); err != nil {
+			log.Error("acme staging test failed", slog.Any("err", err))
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(log); err != nil {
 		log.Error("fatal", slog.Any("err", err))
 		os.Exit(1)
@@ -82,31 +86,15 @@ func run(log *slog.Logger) error {
 	}
 
 	tlsCfg := h.TLSConfig()
-	if certFile, keyFile := os.Getenv("NR_TLS_CERT"), os.Getenv("NR_TLS_KEY"); certFile != "" {
-		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-		if err != nil {
-			return fmt.Errorf("load server cert: %w", err)
-		}
-		tlsCfg.Certificates = []tls.Certificate{cert}
-	} else {
-		host := os.Getenv("NR_HOSTNAME")
-		if host == "" {
-			return errors.New("NR_HOSTNAME (or NR_TLS_CERT/NR_TLS_KEY) is required")
-		}
-		m := &autocert.Manager{
-			Prompt:     autocert.AcceptTOS,
-			HostPolicy: autocert.HostWhitelist(host),
-			Cache:      autocert.DirCache(filepath.Join(stateDir, "acme")),
-			Email:      os.Getenv("NR_ACME_EMAIL"),
-		}
-		tlsCfg.GetCertificate = m.GetCertificate
-		tlsCfg.NextProtos = append(tlsCfg.NextProtos, acme.ALPNProto)
+	if err := serverCerts(ctx, log, tlsCfg, stateDir); err != nil {
+		return err
 	}
 
 	srv := &http.Server{
 		Handler:           h,
 		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,
+		ConnState:         (&connLogger{log: log, verifier: verifier}).ConnState,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 	}
 	ln, err := net.Listen("tcp", listen)

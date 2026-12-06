@@ -46,7 +46,14 @@ All via environment variables.
 |---|---|---|
 | `NR_ALLOWED_SUFFIXES` | yes | Comma-separated DNS suffixes CONNECT targets must be under (e.g. your `*.ts.net` tailnet name). IP literals are always refused. |
 | `NR_CLIENT_CA` / `NR_CLIENT_CA_FILE` | yes | PEM bundle of trusted device CA certificates (may hold several, for rotation). |
-| `NR_HOSTNAME` | yes\* | Public relay hostname; a Let's Encrypt cert is obtained via TLS-ALPN-01. |
+| `NR_HOSTNAME` | yes\* | Public relay hostname. Its Let's Encrypt cert comes from S3 (below) or, by default, autocert with TLS-ALPN-01 and a cache in `NR_STATE_DIR`. |
+| `NR_CERT_BUCKET` | | Enables stateless certificates: the cert is kept in this S3 bucket, encrypted, and issued via DNS-01 on Route 53. Requires the next four. |
+| `NR_CERT_BUCKET_REGION` | with bucket | The bucket's region. |
+| `NR_AWS_ROLE_ARN` | with bucket | IAM role assumed with the Fly machine's OIDC token (audience `sts.amazonaws.com`). |
+| `NR_ROUTE53_ZONE_ID` | with bucket | Hosted zone containing `_acme-challenge.<NR_HOSTNAME>`. |
+| `NR_CERT_SEAL_KEY` | with bucket | Secret: base64 32-byte AES-256-GCM key; objects in S3 are only ciphertext. |
+| `NR_CERT_PREFIX` | | Object prefix in the bucket (default `NR_HOSTNAME`). |
+| `NR_ACME_DIRECTORY` | | ACME directory URL (default Let's Encrypt production). |
 | `NR_TLS_CERT`, `NR_TLS_KEY` | \* | Use a static server cert instead of ACME. |
 | `NR_TS_CLIENT_ID` | | Enables per-device nodes: a Tailscale federated identity client ID (optionally with `?ephemeral=true&preauthorized=true`). Nodes join with this machine's Fly OIDC token. |
 | `NR_TS_AUDIENCE` | | OIDC audience to request (default `api.tailscale.com/<client ID>`). |
@@ -73,8 +80,10 @@ Notes:
 - A **dedicated IPv4** is required. Shared IPv4 only works with Fly's `tls`
   handler, which terminates TLS at the edge, so the app would never see the
   client certificate. Use a raw TCP `[[services]]` block with no handlers.
-- Mount a volume for `NR_STATE_DIR` so the tailnet node identity and server
-  certificate survive restarts.
+- With per-device nodes and S3 certificates the app is stateless: no volume,
+  any number of machines and regions, and machines can auto-stop when idle.
+  Otherwise mount a volume for `NR_STATE_DIR` (shared node state, autocert
+  cache).
 
 Typical first deploy:
 
@@ -89,10 +98,26 @@ fly deploy
 Then point `NR_HOSTNAME`'s DNS A record at the dedicated IPv4. The server
 certificate is requested on the first TLS connection for that name.
 
-More regions can be added later, but each machine has its own volume, becomes
-its own tailnet node and requests its own server certificate. TLS-ALPN-01
-validation arrives on the anycast IP and may reach a different machine, so a
-shared certificate cache (or DNS-01) is needed before running more than one.
+### Stateless certificates (S3 + Route 53)
+
+Needed for more than one machine: TLS-ALPN-01 validation arrives on the
+anycast IP and may reach (or wake) a different machine. Instead:
+
+- The cert and its P-384 key are stored as one AES-256-GCM sealed object in
+  S3 (plus the sealed ACME account key). Each machine loads it at start and
+  re-checks every ~6h.
+- Within 30 days of expiry, the machine that wins a conditional-write lock
+  object renews via DNS-01 (`_acme-challenge.<host>` TXT on Route 53) and
+  writes it back; the others pick it up.
+- AWS access is an IAM role assumed with the machine's Fly OIDC token: no AWS
+  keys. The role needs `s3:GetObject/PutObject/DeleteObject` on the prefix,
+  `s3:ListBucket` (so missing objects are 404s), `route53:ChangeResourceRecordSets`
+  limited to that TXT record, and `route53:GetChange`.
+- Generate the seal key with `openssl rand -base64 32`. Losing it only costs
+  a re-issue (delete the objects).
+- To check the whole path without touching the live cert, run
+  `fly ssh console -C "networkrelay2tailscale acme-staging-test"`: it issues a
+  Let's Encrypt staging cert under `staging-test/` in the bucket.
 
 ## Tailscale setup
 
@@ -135,7 +160,9 @@ refused.
 
 ## Operations
 
-- **Logs** are JSON lines on stderr (`fly logs`). Each tunnel logs
+- **Logs** are JSON lines on stderr (`fly logs`). Each device connection logs
+  `device connection closed` with its duration (it decides whether a machine
+  can idle). Each tunnel logs
   `tunnel open` / `tunnel closed` with `user`, `device`, `username`,
   `device_name`, `target`, bytes and duration. Rejections log
   `handshake rejected` / `request rejected` with the reason and, when

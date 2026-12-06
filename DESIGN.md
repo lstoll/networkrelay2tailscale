@@ -89,14 +89,21 @@ WhoIs.
 
 - Dedicated IPv4 (the app must terminate TLS to see client certs; Fly's shared
   IPv4 requires its TLS handler). Raw TCP `[[services]]`, no handlers.
-- One machine and volume (tsnet state + ACME cache). More regions can be added
-  later; each machine needs its own volume, so it becomes its own tailnet node
-  and requests its own server cert.
-- Server cert for the public relay hostname from Let's Encrypt via TLS-ALPN-01.
-- Secrets: `NR_CLIENT_CA`, denylists (and `TS_AUTHKEY` in shared-node mode).
+- Stateless: per-device tailnet nodes keep no state, and the server cert lives
+  in S3, so there's no volume. Any number of machines across regions, with
+  auto-stop when idle (Fly starts one on an incoming connection; devices
+  holding a connection keep it running).
+- Server cert (P-384 key) for the public relay hostname from Let's Encrypt.
+  Stateless mode: DNS-01 on Route 53, stored AES-256-GCM sealed in S3 (the
+  storage name is bound as additional data), renewed by whichever machine
+  takes a conditional-write lock, AWS access via the Fly OIDC token. Fallback:
+  autocert TLS-ALPN-01 with a volume cache, single machine only.
+- Secrets: `NR_CERT_SEAL_KEY`, denylists (and `TS_AUTHKEY` in shared-node
+  mode). `NR_CLIENT_CA` is public but set as a secret for convenience.
 - Real deployment config lives outside this (public) repository.
 
 ## Deferred
 
-HTTP/3, multi-region (per-device mode removes the tsnet state; the ACME cache
-remains), per-device target policy in the relay, metrics.
+HTTP/3 (QUIC connection migration interacts badly with anycast across
+regions; little benefit for TCP-only tailnet services), per-device target
+policy in the relay, metrics.
