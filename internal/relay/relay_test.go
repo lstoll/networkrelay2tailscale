@@ -131,35 +131,13 @@ func TestTunnel(t *testing.T) {
 	}
 }
 
-// Current device certs carry Secure Enclave P-384 keys: the TLS handshake
-// (CertificateVerify with ecdsa_secp384r1_sha384) must succeed, not just
-// chain verification.
-func TestTunnelP384Leaf(t *testing.T) {
-	e := setup(t)
-	k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, pw, err := connect(t, e.client(e.inter.Leaf(t, testpki.LeafOpts{Key: k})), e, "echo.tailnet.test:7")
-	defer func() { _ = pw.Close() }()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != 200 {
-		t.Fatalf("status %d", resp.StatusCode)
-	}
-	if _, err := pw.Write([]byte("hi\n")); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil || got != "hi\n" {
-		t.Fatalf("echo = %q, %v", got, err)
-	}
-}
-
 func TestRejections(t *testing.T) {
 	e := setup(t)
 	good := e.inter.Leaf(t, testpki.LeafOpts{})
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name       string
 		certs      []tls.Certificate
@@ -168,6 +146,7 @@ func TestRejections(t *testing.T) {
 	}{
 		{name: "no cert", target: "echo.tailnet.test:7"},
 		{name: "expired cert", certs: []tls.Certificate{e.inter.Leaf(t, testpki.LeafOpts{NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: time.Now().Add(-time.Hour)})}, target: "echo.tailnet.test:7"},
+		{name: "P-256 leaf", certs: []tls.Certificate{e.inter.Leaf(t, testpki.LeafOpts{Key: p256})}, target: "echo.tailnet.test:7"},
 		{name: "untrusted CA", certs: []tls.Certificate{testpki.NewRoot(t, "x").Intermediate(t, "y").Leaf(t, testpki.LeafOpts{})}, target: "echo.tailnet.test:7"},
 		{name: "outside suffix", certs: []tls.Certificate{good}, target: "example.com:443", wantStatus: 403},
 		{name: "suffix lookalike", certs: []tls.Certificate{good}, target: "eviltailnet.test:443", wantStatus: 403},

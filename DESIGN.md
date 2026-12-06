@@ -31,7 +31,7 @@ Observed on macOS / iOS 27 with a declarative
 - **Trust:** a bundle of N device-only CA certificates. Don't trust a root
   that also signs unrelated intermediates: any `clientAuth` leaf under it would
   be accepted. Several entries allow intermediate rotation with overlap.
-- **Leaf:** EKU `clientAuth`, KeyUsage `digitalSignature`, ECDSA P-256 or P-384 (Secure
+- **Leaf:** EKU `clientAuth`, KeyUsage `digitalSignature`, ECDSA P-384 (Secure
   Enclave), within validity. Devices never renew automatically and keep
   presenting expired certs, so the relay rejects expired *and* not-yet-valid
   certs and logs device-id + notAfter so enrollment can nag. Renewal is

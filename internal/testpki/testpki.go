@@ -92,7 +92,7 @@ type LeafOpts struct {
 	NotAfter  time.Time
 	EKU       []x509.ExtKeyUsage // default clientAuth
 	KeyUsage  x509.KeyUsage      // default digitalSignature
-	Key       crypto.Signer      // default P-256
+	Key       crypto.Signer      // default P-384 (the device-cert contract)
 }
 
 // Leaf issues a device cert and returns it as a tls.Certificate (leaf + c).
@@ -113,7 +113,11 @@ func (c *CA) Leaf(t testing.TB, o LeafOpts) tls.Certificate {
 		o.KeyUsage = x509.KeyUsageDigitalSignature
 	}
 	if o.Key == nil {
-		o.Key = newKey(t)
+		k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.Key = k
 	}
 	var uris []*url.URL
 	for _, s := range o.URIs {
